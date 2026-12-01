@@ -11897,10 +11897,13 @@ def _m3_run_build(cfg, build_dir, exe, toolkit_hint):
     ok(f"the strata-m3 engine is built ({exe})")
 
 
-def _m3_slots(vram_gb, reserve_gb):
-    """Expert-cache slots (32 MiB each) for a card: its VRAM less the reserve, clamped to a sane range."""
-    slots = int((max(0.0, vram_gb - reserve_gb)) / 0.032)
-    return max(32, min(256, slots))
+def _m3_slots(g, baseline_gb, margin_gb=0.8):
+    """Expert-cache slots (32 MiB each) for card `g`: what its usable VRAM has left once the model's own
+    footprint (`baseline_gb`) is paid for.  effective_vram_gb() is nvidia-smi's FREE memory, so a card another
+    server already holds is not over-committed - the arena cudaMalloc would fail and the engine would die.
+    0 means no expert cache on that card, which the engine serves (slower); it is not an error."""
+    free = effective_vram_gb(g) - baseline_gb - margin_gb
+    return max(0, min(256, int(free / 0.032)))
 
 
 def _m3_ask_quant(models):
@@ -11977,18 +11980,22 @@ def m3_setup(a) -> int:
     step(4, "building the strata-m3 engine")
     exe = _m3_build_engine(chosen, a)
     step(5, "sizing the expert caches to your VRAM")
-    # VRAM the model itself uses before any expert cache (measured on UD-Q2_K_XL: ~11.8 GB on the main card,
-    # ~9.2 GB on each helper - the quantised weights' VRAM-resident part + KV + scratch).  The reserves leave a
-    # margin over that so the expert-arena cudaMalloc cannot fail.  Bigger quants use a little more; the margin
-    # absorbs it.
+    # What the model itself occupies on each card before any expert cache, measured on UD-Q2_K_XL: ~11.8 GB on
+    # the main card (the quantised weights' VRAM-resident part + KV + scratch), ~9.2 GB on each helper (its share
+    # of the F32 KV block pool).  Bigger quants use a little more; _m3_slots's margin absorbs it.
+    M3_MAIN_BASELINE_GB, M3_HELPER_BASELINE_GB = 12.0, 9.5
     main_gpu = chosen[0]                                  # the engine's GPU 0: model weights + KV + the vexperts cache
-    vexperts = _m3_slots(main_gpu["vram_gb"], reserve_gb=12.5)
+    vexperts = _m3_slots(main_gpu, M3_MAIN_BASELINE_GB)
     helpers = chosen[1:]
-    # every helper shares one --expslots count: size it to the SMALLEST helper so none runs out of VRAM.
-    # A higher reserve than the main card: helpers also hold their KV-pool share + scratch, and consumer cards
-    # keep VRAM for the display, so 256 slots (8 GB) overran a 24 GB card. 20 GB reserve -> ~125 slots (4 GB)
-    # on a 24 GB card; larger helpers are unaffected (still capped at 256).
-    expslots = min((_m3_slots(c["vram_gb"], reserve_gb=20.0) for c in helpers), default=0) if helpers else 0
+    # every helper shares one --expslots count: size it to the SMALLEST helper so none runs out of VRAM
+    expslots = min((_m3_slots(c, M3_HELPER_BASELINE_GB) for c in helpers), default=0) if helpers else 0
+    # a card whose free memory does not even cover the model itself is not the cache's problem: say so, because
+    # the run dies in the model load and the error ("vexp arena" / OOM) would otherwise not point at the tenant
+    for g, need in [(main_gpu, M3_MAIN_BASELINE_GB)] + [(c, M3_HELPER_BASELINE_GB) for c in helpers]:
+        if effective_vram_gb(g) < need:
+            warn(f"GPU {g['index']} ({g['name']}) has only {effective_vram_gb(g):.1f} GB free and the model needs "
+                 f"~{need:.1f} GB there: another process holds its memory (a desktop, a browser or a second "
+                 f"server). Stop it first or strata-m3 will not start.")
     ctx = a.context or 8192
     say(f"  GPU{main_gpu['index']} (main): {vexperts} expert slots" +
         (f"; helpers: {expslots} slots each" if expslots else ""))

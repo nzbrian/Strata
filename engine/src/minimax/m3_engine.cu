@@ -697,6 +697,53 @@ struct VramExpertCache {
 };
 static VramExpertCache g_vexp;
 
+/// What one block of this card may put in shared memory, asked once: the three M3 kernels above the 48 KB
+/// static ceiling size themselves against it (65536 B on the 24 GB RX 7900 XTX here, more on recent NVIDIA cards).
+/// A card that will not say gets the 48 KB ceiling every card has.
+static int device_smem_limit() {
+    static int cached = 0;
+    if (cached) return cached;
+    int dev = 0, v = 0;
+    if (cudaGetDevice(&dev) == cudaSuccess &&
+        cudaDeviceGetAttribute(&v, cudaDevAttrMaxSharedMemoryPerBlockOptin, dev) == cudaSuccess && v > 0)
+        cached = v;
+    else
+        cached = 48 * 1024;
+    return cached;
+}
+
+/// One chunk FA route: opt the instantiation's shared memory in (once), then run the query tiles.
+template <int CQ, int TK, int HD>
+static void fa_run(cudaStream_t st, const float* q, const float* lkv_k, const float* lkv_v, const float* ck_k,
+                   const float* ck_v, float* out, int H, int HKV, int hd, int P, int C, int cap) {
+    static bool opted = false;
+    const int smem = (CQ * HD + 2 * TK * HD + CQ * TK) * (int) sizeof(float);
+    if (!opted) {
+        cudaFuncSetAttribute((const void*) m3k::k_fa_dense<CQ, TK, HD>, cudaFuncAttributeMaxDynamicSharedMemorySize, smem);
+        opted = true;
+    }
+    // grid.y is ceil(C/CQ): the last query tile may extend past C (the kernel OOB-guards)
+    m3k::k_fa_dense<CQ, TK, HD><<<dim3(H, (C + CQ - 1) / CQ), 256, smem, st>>>(q, lkv_k, lkv_v, ck_k, ck_v, out,
+                                                                                 H, HKV, hd, P, C, cap);
+}
+
+/// One indexer GEMM route: opt the instantiation's shared memory in (once), then run it over the block grid.
+template <int DIM, int BLK, int KSUB>
+static bool idx_gemm_run(cudaStream_t st, const float* ikdev, const float* iq, float* score_blk, int npos,
+                         int Q, int nblk, int P0, int ns, std::string& err) {
+    static bool opted = false;
+    const int smem = (KSUB + 32) * DIM * (int) sizeof(float);
+    if (!opted) {
+        if (cudaFuncSetAttribute((const void*) m3k::k_idx_gemm<DIM, BLK, KSUB>,
+                                 cudaFuncAttributeMaxDynamicSharedMemorySize, smem) != cudaSuccess) {
+            err = "idx gemm smem opt-in"; return false;
+        }
+        opted = true;
+    }
+    m3k::k_idx_gemm<DIM, BLK, KSUB><<<nblk, 256, smem, st>>>(ikdev, iq, score_blk, npos, Q, nblk, P0, ns);
+    return true;
+}
+
 // ---- Long-context KV: the sparse layers' K/V and indexer keys live in PINNED RAM (F16 K/V, F32 keys);
 // each token's MSA selection (top-k blocks per GQA group, union <= kPoolBlocks) is gathered into a per-layer
 // GPU block pool, so attention reads only a few MB per layer instead of the whole prefix.  The dense-lead
@@ -722,6 +769,7 @@ struct RamKv {
     int *lv_c[kNgpu] = { nullptr };                      // [S_MAX] last_slot + [S_MAX] last_valid
     int *pool_blk = nullptr, *pool_age = nullptr;  // host LRU state [n_sparse][kPoolBlocks]
     int n_sparse = 0, cap = 0, n_pos = 0, age = 0, layers_per_gpu = 0;
+    int tile_blocks = kPoolBlocks;   // pool blocks the pool attention stages per shared-memory tile (set in init)
     bool ready = false;
     int ng = 1;                                   // GPUs the pools are sharded across (<= kNgpu)
     int gpu_of(int sparse_idx) const { return sparse_idx % ng; }
@@ -752,9 +800,22 @@ struct RamKv {
             cudaHostAlloc(&rv, kvb * 4, cudaHostAllocDefault) != cudaSuccess ||
             cudaHostAlloc(&rik, ikb * 4, cudaHostAllocDefault) != cudaSuccess) { err = "ram kv pinned"; return false; }
         const size_t pob = (size_t) layers_per_gpu * kPoolBlocks * blk * HKV * HD;   // F32 elements per GPU
-        const int smem_bytes = (kPoolBlocks * blk * 2 + 8) * (int) sizeof(float);
-        std::fprintf(stderr, "[diag] smem_bytes=%d pool_k size=%llu MB (pob=%llu)\n", smem_bytes,
-            (unsigned long long)((pob * 4) >> 20), (unsigned long long)pob);
+        // The pool attention stages tile*blk K and V floats plus an 8-float scratch in dynamic shared memory, and
+        // the whole 64-block pool needs 65568 B - 32 B over the per-block ceiling this card reports (65536 B on
+        // the 24 GB RX 7900 XTX here, more on recent NVIDIA cards), so
+        // the tile is the largest power of two each card in use reports it can hold; the smallest card decides. A
+        // card that can hold the whole pool gets it in one tile, which is the arithmetic the kernel had before.
+        tile_blocks = kPoolBlocks;
+        for (int g = 0; g < ng; ++g) {
+            int optin = 0;
+            if (cudaDeviceGetAttribute(&optin, cudaDevAttrMaxSharedMemoryPerBlockOptin, g) != cudaSuccess || optin <= 0)
+                optin = 48 * 1024;   // a card that will not say: the ceiling every card has
+            const int t = m3k::pool_tile_blocks(blk, optin, kPoolBlocks);
+            if (t < tile_blocks) tile_blocks = t;
+        }
+        const int smem_bytes = (tile_blocks * blk * 2 + 8) * (int) sizeof(float);
+        std::fprintf(stderr, "[diag] smem_bytes=%d pool tile=%d/%d blocks pool_k size=%llu MB (pob=%llu)\n", smem_bytes,
+            tile_blocks, kPoolBlocks, (unsigned long long)((pob * 4) >> 20), (unsigned long long)pob);
         for (int g = 0; g < ng; ++g) {
             cudaSetDevice(g);   // each pool lives on its own card; the smem opt-in is per-context
             cudaError_t e;
@@ -1658,10 +1719,10 @@ bool m3_layer_attn(Model& m, M3DecodeState& ds, int l, int P, float* xt, std::st
             if (!ck("q H2D")) return false;
             cudaMemcpyAsync(ram.dsel[pg], sel_pool.data(), (size_t) ns * nb, cudaMemcpyHostToDevice, pst);
             if (!ck("sel H2D")) return false;
-            m3k::k_msa_attn_pool<<<H, HD, (nb * blk * 2 + 8) * (int) sizeof(float), pst>>>(ram.pool_q[pg],
+            m3k::k_msa_attn_pool<<<H, HD, (ram.tile_blocks * blk * 2 + 8) * (int) sizeof(float), pst>>>(ram.pool_q[pg],
                 ram.pool_k[pg] + (size_t) pl * nb * (size_t) blk * kvn,
                 ram.pool_v[pg] + (size_t) pl * nb * (size_t) blk * kvn,
-                ram.dsel[pg], ram.pool_da[pg], H, HKV, HD, nb, blk, last_slot, last_valid);
+                ram.dsel[pg], ram.pool_da[pg], H, HKV, HD, nb, blk, last_slot, last_valid, ram.tile_blocks);
             if (!ck("pool launch")) return false;
             cudaMemcpyAsync(ram.da_relay, ram.pool_da[pg], qbytes, cudaMemcpyDeviceToHost, pst);
             if (cudaStreamSynchronize(pst) != cudaSuccess) { err = "pool attn sync"; return false; }
@@ -1999,18 +2060,24 @@ bool m3_layer_attn_chunk(Model& m, M3DecodeState& ds, int l, float* x_c, int C, 
     const int npos = P0 + C, nblk = (npos + blk - 1) / blk, Q = C * ns;
     m3k::k_fill_neg_inf<<<(Q * nblk + 255) / 256, 256, 0, st>>>(c.score_blk, Q * nblk);
     if (die("fill_neg_inf")) return false;
-    const int smem_gemm = (blk + 32) * idim * (int) sizeof(float);   // blk=128, idim=128 -> 80 KB (opt-in); blk=16 -> 24 KB
-    static bool idx_opted16 = false, idx_opted128 = false;
-    if (idim == 128 && blk == 128 && !idx_opted128) {
-        if (cudaFuncSetAttribute((const void*) m3k::k_idx_gemm<128, 128>, cudaFuncAttributeMaxDynamicSharedMemorySize, smem_gemm) != cudaSuccess) { err = "idx gemm smem opt-in"; return false; }
-        idx_opted128 = true;
-    }
+    // The key stage: 128 keys plus the 32 query rows is 81920 B, over this card's block ceiling, so a block is
+    // staged in however many keys the card can hold (m3k::idx_stage_keys); every key is still read from RAM once.
+    const int ksub = m3k::idx_stage_keys(idim, blk, device_smem_limit());
     {
         const float* ikdev = ram.rik + (size_t) si * ram.cap * idim;
-        if (idim == 128 && blk == 16) m3k::k_idx_gemm<128, 16><<<nblk, 256, smem_gemm, st>>>(ikdev, iq, c.score_blk, npos, Q, nblk, P0, ns);
-        else if (idim == 128 && blk == 128) m3k::k_idx_gemm<128, 128><<<nblk, 256, smem_gemm, st>>>(ikdev, iq, c.score_blk, npos, Q, nblk, P0, ns);
-        else if (idim == 64 && blk == 16) m3k::k_idx_gemm<64, 16><<<nblk, 256, smem_gemm, st>>>(ikdev, iq, c.score_blk, npos, Q, nblk, P0, ns);
-        else { err = "idx gemm: unsupported (idim, blk)=" + std::to_string(idim) + "," + std::to_string(blk); return false; }
+        bool route = true, ran = true;
+        if (idim == 128 && blk == 16) ran = idx_gemm_run<128, 16, 16>(st, ikdev, iq, c.score_blk, npos, Q, nblk, P0, ns, err);
+        else if (idim == 64 && blk == 16) ran = idx_gemm_run<64, 16, 16>(st, ikdev, iq, c.score_blk, npos, Q, nblk, P0, ns, err);
+        else if (idim == 128 && blk == 128) {
+            if (ksub == 128) ran = idx_gemm_run<128, 128, 128>(st, ikdev, iq, c.score_blk, npos, Q, nblk, P0, ns, err);
+            else if (ksub == 64) ran = idx_gemm_run<128, 128, 64>(st, ikdev, iq, c.score_blk, npos, Q, nblk, P0, ns, err);
+            else if (ksub == 32) ran = idx_gemm_run<128, 128, 32>(st, ikdev, iq, c.score_blk, npos, Q, nblk, P0, ns, err);
+            else if (ksub == 16) ran = idx_gemm_run<128, 128, 16>(st, ikdev, iq, c.score_blk, npos, Q, nblk, P0, ns, err);
+            else if (ksub == 8) ran = idx_gemm_run<128, 128, 8>(st, ikdev, iq, c.score_blk, npos, Q, nblk, P0, ns, err);
+            else route = false;
+        } else route = false;
+        if (!route) { err = "idx gemm: unsupported (idim, blk)=" + std::to_string(idim) + "," + std::to_string(blk); return false; }
+        if (!ran) return false;   // the route above named the reason
     }
     if (die("idx gemm")) return false;
     std::vector<float> scores((size_t) Q * nblk);
@@ -2108,11 +2175,11 @@ bool m3_layer_attn_chunk(Model& m, M3DecodeState& ds, int l, float* x_c, int C, 
         cudaSetDevice(pg);
         cudaMemcpyAsync(ram.pool_q_c[pg], ram.q_relay_c, (size_t) Sc * H * HD * 4, cudaMemcpyHostToDevice, pst);
         if (!ck("q H2D")) return false;
-        const int smem_bytes = (nb * blk * 2 + 8) * (int) sizeof(float);
+        const int smem_bytes = (ram.tile_blocks * blk * 2 + 8) * (int) sizeof(float);
         m3k::k_msa_attn_pool_c<<<dim3(H, Sc), HD, smem_bytes, pst>>>(ram.pool_q_c[pg],
             ram.pool_k[pg] + (size_t) pl * nb * (size_t) blk * kvn,
             ram.pool_v[pg] + (size_t) pl * nb * (size_t) blk * kvn,
-            ram.dsel_c[pg], ram.lv_c[pg], ram.lv_c[pg] + Sc, ram.pool_da_c[pg], H, HKV, HD, nb, blk, Sc);
+            ram.dsel_c[pg], ram.lv_c[pg], ram.lv_c[pg] + Sc, ram.pool_da_c[pg], H, HKV, HD, nb, blk, Sc, ram.tile_blocks);
         if (!ck("pool_c launch")) return false;
         cudaMemcpyAsync(ram.da_relay_c, ram.pool_da_c[pg], (size_t) Sc * H * HD * 4, cudaMemcpyDeviceToHost, pst);
         if (cudaStreamSynchronize(pst) != cudaSuccess) { err = "pool attn sync"; return false; }
@@ -2275,14 +2342,14 @@ bool m3_prefill_chunk(Model& m, M3DecodeState& ds, int vexp_slots,
             m3k::k_kv_append_c<<<dim3(HKV, C), HD, 0, st>>>(lkv_v, v, HKV, HD, ds.cap, P0, C);
             {
                 static_assert(M3_CHUNK_FA_HD == 128, "FA head dim");
-                static bool opted = false;
-                const int smem = (32 * M3_CHUNK_FA_HD + 64 * M3_CHUNK_FA_HD * 2 + 32 * 64) * (int) sizeof(float);
-                if (!opted) {
-                    cudaFuncSetAttribute((const void*) m3k::k_fa_dense<32, 64, M3_CHUNK_FA_HD>, cudaFuncAttributeMaxDynamicSharedMemorySize, smem);
-                    opted = true;
-                }
-                // grid.y is ceil(C/32): the last query tile may extend past C (the kernel OOB-guards)
-                m3k::k_fa_dense<32, 64, M3_CHUNK_FA_HD><<<dim3(H, (C + 31) / 32), 256, smem, st>>>(c.q2, lkv_k, lkv_v, c.k2, v, c.a, H, HKV, HD, P0, C, ds.cap);
+                // The KV tile: 64 keys is 90112 B of shared memory, over a 64 KiB card, so the tile is what
+                // the card can hold (m3k::fa_tile_k) - 32 keys at 53248 B on this one.
+                const int tk = m3k::fa_tile_k(32, M3_CHUNK_FA_HD, device_smem_limit());
+                if (tk == 64) fa_run<32, 64, M3_CHUNK_FA_HD>(st, c.q2, lkv_k, lkv_v, c.k2, v, c.a, H, HKV, HD, P0, C, ds.cap);
+                else if (tk == 32) fa_run<32, 32, M3_CHUNK_FA_HD>(st, c.q2, lkv_k, lkv_v, c.k2, v, c.a, H, HKV, HD, P0, C, ds.cap);
+                else if (tk == 16) fa_run<32, 16, M3_CHUNK_FA_HD>(st, c.q2, lkv_k, lkv_v, c.k2, v, c.a, H, HKV, HD, P0, C, ds.cap);
+                else if (tk == 8) fa_run<32, 8, M3_CHUNK_FA_HD>(st, c.q2, lkv_k, lkv_v, c.k2, v, c.a, H, HKV, HD, P0, C, ds.cap);
+                else { err = "chunk FA: no KV tile this card can hold"; return false; }
             }
             if (die("fa_dense")) return false;
             if (!mmq_c(L.wo, c.a, nullptr, H * HD, NE, o)) return false;

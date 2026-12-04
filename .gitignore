@@ -134,3 +134,6 @@ ds4-slots/
 strata-*.json.bak
 strata-*.json.old
 bench/results/
+
+# scratch folder of local audit scripts (never committed)
+_tmp_audit/

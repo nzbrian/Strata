@@ -13825,7 +13825,7 @@ def main() -> int:
                                                                        for m in f["models"]), *(m for f in HY4_FAMILIES.values() for m in f["models"]),
                                                                        *(m for f in INKLING_FAMILIES.values() for m in sizes_of_family(f)),
                                                                        *(m for f in LING32_FAMILIES.values() for m in f["models"]),
-                                                                       *(m for f in QWEN4_FAMILIES.values() for m in f["models"])]))),
+                                                                       *(m for f in QWEN4_FAMILIES.values() for m in f["models"]),
                                                                        *(m for f in M3_FAMILIES.values() for m in sizes_of_family(f))])))
     ap.add_argument("--context", type=int)
     ap.add_argument("--rope-scaling", choices=["none", "linear", "yarn"],

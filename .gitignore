@@ -52,6 +52,10 @@ td.log
 /build-strata-cuda12.bat
 /terminal/build-cuda12/
 /build-cuda12/
+
+# fork build artifacts: the Hy4 / Inkling engines setup builds beside the terminal
+/terminal/engine-hy4/
+/terminal/engine-inkling2/
 /terminal/.strata-mcp/
 /.strata-mcp/
 

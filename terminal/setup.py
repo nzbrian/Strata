@@ -14508,6 +14508,16 @@ for _m3_helper in ("say", "ok", "fail", "warn", "step", "done", "download", "gpu
     setattr(fork_m3, _m3_helper, globals()[_m3_helper])
 from strata_control.fork_m3 import M3_FAMILIES, m3_wanted, m3_setup   # noqa: E402: the names this file's seams use
 
+# Fork: DeepSeek-V4.1-Flash comes back in this fork (strata_control/fork_ds.py, fork-owned).  Same pattern:
+# bind the helpers, import the names; the retired guard below steps aside for these names.
+from strata_control import fork_ds
+for _ds_helper in ("say", "ok", "fail", "warn", "step", "done", "download", "gpus", "amd_gpus",
+                   "rocm_root", "rocm_clang", "data_folder_for", "sizes_of_family",
+                   "OWN_PATH_FAMILIES", "HY4_FAMILIES", "INKLING_FAMILIES", "MODELS", "ROOT", "home",
+                   "write_run_script"):
+    setattr(fork_ds, _ds_helper, globals()[_ds_helper])
+from strata_control.fork_ds import DEEPSEEK_FAMILIES, ds_wanted, ds_setup   # noqa: E402: the names this file's seams use
+
 def main() -> int:
     try:                                               # the engine programs setup runs start no debugger on a user's machine (strata_control/childenv.py)
         from strata_control.childenv import quiet_crash_env
@@ -14522,8 +14532,9 @@ def main() -> int:
     _peek = lambda flag: next((v.split("=", 1)[1] if v.startswith(flag + "=") else sys.argv[i + 2] if i + 2 < len(sys.argv) else None   # noqa: E731
                                for i, v in enumerate(sys.argv[1:]) if v == flag or v.startswith(flag + "=")), None)
     from strata_control import retired
-    if retired.is_name(_peek("--family")) or (_peek("--model") and retired.is_name(_peek("--model"))
-                                              and (not _peek("--family") or retired.is_name(_peek("--family")))):
+    if not fork_ds.names_requested(_peek("--family"), _peek("--model")) and (   # fork: deepseek41 comes back; every other DeepSeek name stays refused
+            retired.is_name(_peek("--family")) or (_peek("--model") and retired.is_name(_peek("--model"))
+                                              and (not _peek("--family") or retired.is_name(_peek("--family"))))):
         say("  " + retired.NOT_OFFERED)                # DeepSeek: no longer offered (strata_control/retired.py)
         return 2
     _hy4_ask = _peek("--family") in HY4_FAMILIES or bool(_peek("--model") and model_alias(_peek("--model")) in HY4_FAMILIES["hy4-flash"]["models"])
@@ -14533,26 +14544,28 @@ def main() -> int:
     _ink_ask = _ink_ask or _q4_ask                    # Qwen4-35B-A3B goes on below like Inkling-2-Mini (its own Mac path, mac_qwen4_setup)
     if sys.platform == "darwin" and not CONTROL and not _hy4_ask and not _ink_ask and not _ling_ask:       # a Mac: metal/setup_mac.py (the Metal engine); the app (Control mode), Hy4-Flash and Inkling-2-Mini go on below.
         return mac_setup(sys.argv[1:])                 # (after the retired names above, so a Mac gets the same sentence and exit 2, M1 11-16)
-    if (_peek("--family") and _peek("--family") not in {**FAMILIES, **OWN_PATH_FAMILIES, **HY4_FAMILIES, **INKLING_FAMILIES, **M3_FAMILIES, **LING32_FAMILIES, **QWEN4_FAMILIES}) \
+    if (_peek("--family") and _peek("--family") not in {**FAMILIES, **OWN_PATH_FAMILIES, **HY4_FAMILIES, **INKLING_FAMILIES, **M3_FAMILIES, **LING32_FAMILIES, **QWEN4_FAMILIES, **DEEPSEEK_FAMILIES}) \
             or (_peek("--model") and not _peek("--family") and model_alias(_peek("--model")) not in MODELS
-                and not any(model_alias(_peek("--model")) in sizes_of_family(f) for f in {**OWN_PATH_FAMILIES, **HY4_FAMILIES, **INKLING_FAMILIES, **M3_FAMILIES, **LING32_FAMILIES, **QWEN4_FAMILIES}.values())):
+                and not any(model_alias(_peek("--model")) in sizes_of_family(f) for f in {**OWN_PATH_FAMILIES, **HY4_FAMILIES, **INKLING_FAMILIES, **M3_FAMILIES, **LING32_FAMILIES, **QWEN4_FAMILIES, **DEEPSEEK_FAMILIES}.values())):
         feed_models_setup(_peek("--feed"))             # a name the built-in tables do not know may be a model of the signed feed
         if _peek("--family") in FEED_UNAVAILABLE:
             fail(f"{FEED_UNAVAILABLE[_peek('--family')]['title']} is {FEED_UNAVAILABLE[_peek('--family')]['reason']}")
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("--family", choices=list(FAMILIES) + list(PREVIEW_FAMILIES) + list(HY4_FAMILIES) + list(INKLING_FAMILIES) + list(LING32_FAMILIES) + list(M3_FAMILIES) + list(QWEN4_FAMILIES),
+    ap.add_argument("--family", choices=list(FAMILIES) + list(PREVIEW_FAMILIES) + list(HY4_FAMILIES) + list(INKLING_FAMILIES) + list(LING32_FAMILIES) + list(M3_FAMILIES) + list(QWEN4_FAMILIES) + list(DEEPSEEK_FAMILIES),
                     help="qwen = Qwen3.8-Flash-Next, swift = Swift 1.5, qwen36 = Qwen3.6-35B-A3B (pictures with --vision, "
                          "several requests at once with --parallel; docs/QWEN36.md), ornith = Ornith-1.5-35B-A3B (the same engine path; Q4_K_M / Q5_K_M / Q6_K / Q8_0), hy4-flash = Tencent Hy4-Flash (SQ-64 / SQ-96 / SQ-128), "
                          "inkling-2-mini = Thinking Machines Inkling-2-Mini (SQ-20 / SQ-15 / SQ-10 / GSQ-RCO-IQ3_S / UD-Q4_K_XL), "
                          "ling-3.2-air = inclusionAI Ling-3.2-Air (SQ-96; --tier, --thinking), "
                          "minimax-m3 = MiniMax-M3.1-Flash (UD-Q2_K_XL / UD-Q3_K_XL / AD-Q2_K, the strata-m3 engine), "
+                         "deepseek41 = DeepSeek-V4.1-Flash (IST-DAS-2.00bpw / 2.25bpw / 1.75bpw, the strata-dsv41 engine), "   # fork
                          "qwen4-35b-a3b = Qwen Qwen4-35B-A3B (Compact / Balanced / Ultra; --ple, --thinking)")
     ap.add_argument("--model", type=model_alias, choices=list(dict.fromkeys([*MODELS, *(m for f in PREVIEW_FAMILIES.values()
                                                                        for m in f["models"]), *(m for f in HY4_FAMILIES.values() for m in f["models"]),
                                                                        *(m for f in INKLING_FAMILIES.values() for m in sizes_of_family(f)),
                                                                        *(m for f in LING32_FAMILIES.values() for m in f["models"]),
                                                                        *(m for f in QWEN4_FAMILIES.values() for m in f["models"]),
-                                                                       *(m for f in M3_FAMILIES.values() for m in sizes_of_family(f))])))
+                                                                       *(m for f in M3_FAMILIES.values() for m in sizes_of_family(f)),
+                                                                       *(m for f in DEEPSEEK_FAMILIES.values() for m in f["models"])])))
     ap.add_argument("--context", type=int)
     ap.add_argument("--rope-scaling", choices=["none", "linear", "yarn"],
                     help="the RoPE extension for a context past the model's trained 262144: linear (position "
@@ -14769,8 +14782,8 @@ def main() -> int:
     if getattr(a, "dsv41_package", None):              # DeepSeek's engine package: no longer offered (strata_control/retired.py)
         say("  " + retired.NOT_OFFERED)
         return 2
-    if a.model and a.model not in MODELS and a.family not in PREVIEW_FAMILIES and a.family not in HY4_FAMILIES and a.family not in INKLING_FAMILIES and a.family not in LING32_FAMILIES and a.family not in M3_FAMILIES and a.family not in QWEN4_FAMILIES:
-        ap.error(f"--model {a.model} is a size of " + ", ".join(f"--family {f}" for f, d in {**PREVIEW_FAMILIES, **HY4_FAMILIES, **INKLING_FAMILIES, **LING32_FAMILIES, **M3_FAMILIES, **QWEN4_FAMILIES}.items()
+    if a.model and a.model not in MODELS and a.family not in PREVIEW_FAMILIES and a.family not in HY4_FAMILIES and a.family not in INKLING_FAMILIES and a.family not in LING32_FAMILIES and a.family not in M3_FAMILIES and a.family not in QWEN4_FAMILIES and a.family not in DEEPSEEK_FAMILIES:
+        ap.error(f"--model {a.model} is a size of " + ", ".join(f"--family {f}" for f, d in {**PREVIEW_FAMILIES, **HY4_FAMILIES, **INKLING_FAMILIES, **LING32_FAMILIES, **M3_FAMILIES, **QWEN4_FAMILIES, **DEEPSEEK_FAMILIES}.items()
                                                               if a.model in sizes_of_family(d)))
     if a.set_source:                                   # the Download source setting: kept beside settings.json (source_home(), tools/download_source.py); nothing is downloaded
         path = download_source.save(source_home(), a.set_source)
@@ -14842,9 +14855,11 @@ def main() -> int:
             a.gpus = ",".join(str(i) for i in order)
         else:
             a.gpu = order[0]
+    if ds_wanted(a):
+        return ds_setup(a)                                # fork: DeepSeek-V4.1-Flash, the self-contained strata-dsv41 path
     if m3_wanted(a):
         return m3_setup(a)                                # MiniMax-M3.1-Flash: the self-contained strata-m3 path
-    _fams = {**OWN_PATH_FAMILIES, **HY4_FAMILIES, **INKLING_FAMILIES, **LING32_FAMILIES, **M3_FAMILIES, **QWEN4_FAMILIES}
+    _fams = {**OWN_PATH_FAMILIES, **HY4_FAMILIES, **INKLING_FAMILIES, **LING32_FAMILIES, **M3_FAMILIES, **QWEN4_FAMILIES, **DEEPSEEK_FAMILIES}
     say("Strata - " + (_fams[a.family]["title"] if a.family in _fams else "Qwen3.8-Flash-Next")
         + " on a normal PC (a GPU + system RAM + CPU)")
     have = installed_configs()
@@ -15190,9 +15205,9 @@ def main() -> int:
                 *(f for f in HY4_FAMILIES if hy4_offered(a)),
                 *(f for f in INKLING_FAMILIES if inkling_offered(a)),
                 *(f for f in LING32_FAMILIES if ling32_offered(a)),
-                *(f for f in QWEN4_FAMILIES if qwen4_offered(a)), *M3_FAMILIES]
+                *(f for f in QWEN4_FAMILIES if qwen4_offered(a)), *M3_FAMILIES, *DEEPSEEK_FAMILIES]   # fork
         for j, f in enumerate(rest, len(fams) + 1):    # families with an engine path of their own
-            d = {**FAMILIES, **OWN_PATH_FAMILIES, **HY4_FAMILIES, **INKLING_FAMILIES, **LING32_FAMILIES, **M3_FAMILIES, **QWEN4_FAMILIES}[f]
+            d = {**FAMILIES, **OWN_PATH_FAMILIES, **HY4_FAMILIES, **INKLING_FAMILIES, **LING32_FAMILIES, **M3_FAMILIES, **QWEN4_FAMILIES, **DEEPSEEK_FAMILIES}[f]
             say(f"  {j}) {cyan}{d['title']:20s}{reset} {d['by']} - {d['about']}   [new]" + (f"   ({FEED_UNAVAILABLE[f]['reason']})" if f in FEED_UNAVAILABLE else ""))
         for u in FEED_UNAVAILABLE.values():            # a feed model this engine does not run: said, never offered (unless the owner's rule allows it, above)
             if not u.get("allowed"):
@@ -15208,6 +15223,8 @@ def main() -> int:
         return install_hy4_flash(a, family, gpu, hip, amd, cuda_tk, multi, port, ram, adopted)
     if family in INKLING_FAMILIES:                     # Inkling-2-Mini: its own engine program (strata-inkling), its own files, its own steps 2-7
         return install_inkling2(a, family, gpu, hip, amd, cuda_tk, multi, port, ram, adopted)
+    if family in DEEPSEEK_FAMILIES:                    # fork: DeepSeek-V4.1-Flash, the self-contained strata-dsv41 path
+        return ds_setup(a)
     if family in M3_FAMILIES:                          # MiniMax-M3.1-Flash: the self-contained strata-m3 path
         return m3_setup(a)
     if family in LING32_FAMILIES:                      # Ling-3.2-Air: its own engine program (strata-ling32), one file, the memory tier by the PC, its own steps 2-7

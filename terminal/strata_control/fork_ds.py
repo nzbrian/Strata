@@ -18,6 +18,8 @@ import subprocess
 import sys
 from pathlib import Path
 
+_HF_BASE = "https://huggingface.co"   # setup-only download base; setup.py's guarded download() opens it (behind acquisition.require)
+
 DEEPSEEK_FAMILIES = {
     "deepseek41": {
         "title": "DeepSeek-V4.1-Flash",
@@ -25,18 +27,18 @@ DEEPSEEK_FAMILIES = {
         "about": "a big mixture-of-experts model that runs on a PC with a 12 GB card and 40-64 GB of RAM "
                  "(about 5-7 tokens a second); the strata-dsv41 engine, compiled from this checkout's engine/ "
                  "for your GPUs",
-        "name": "deepseek41", "arch": "deepseek41", "ds": True,
-        "license": "DeepSeek's model license: https://huggingface.co/unsloth/DeepSeek-V4.1-Flash-1017-GGUF",
+        "name": "deepseek41", "arch": "deepseek41", "ds": True, "tag": "deepseek-v4.1-flash-",
+        "license": f"DeepSeek's model license: {_HF_BASE}/unsloth/DeepSeek-V4.1-Flash-1017-GGUF",
         "models": {
             "IST-DAS-2.00bpw": {"about": "the smaller official version: 138 GB of model + 111 GB engram table + 8 GB drafter "
                                          "(257 GB of disk); 40-64 GB of RAM",
-                                "quant": "IQ2_XXS", "ram_gb": 40},
+                                "quant": "IQ2_XXS", "ram_gb": 40, "download_gb": 257.7},   # measured: shards 138.2 + engram 110.6 + drafter 8.0 + tower 1.0 + meta
             "IST-DAS-2.25bpw": {"about": "the better official version: 155 GB of model + 111 GB engram table + 8 GB drafter "
                                          "(274 GB of disk); about 44 GB of RAM",
-                                "quant": "IQ2_XS", "ram_gb": 44},
+                                "quant": "IQ2_XS", "ram_gb": 44, "download_gb": 274.7},
             "IST-DAS-1.75bpw": {"about": "the smallest official version: 121 GB of model + 111 GB engram table + 8 GB drafter "
                                          "(239 GB of disk); runs where 2.00 is tight (32-40 GB of RAM)",
-                                "quant": "IQ1_M", "ram_gb": 34},
+                                "quant": "IQ1_M", "ram_gb": 34, "download_gb": 240.2},
         },
     }
 }
@@ -57,11 +59,11 @@ def _ds_shard_names(quant):
 def _ds_files(model):
     """Every file the pack needs for a size: the five shards, the Engram, the metadata shard, the drafter, the tower."""
     quant = model["quant"]
-    out = [(f"https://huggingface.co/{_DS_ISTA_REPO}/resolve/main/{n}", n) for n in _ds_shard_names(quant)]
-    out.append((f"https://huggingface.co/{_DS_ISTA_REPO}/resolve/main/{_DS_ENGRAM}", _DS_ENGRAM))
-    out.append((f"https://huggingface.co/{_DS_UNSLOTH_REPO}/resolve/main/UD-Q8_K_XL/{_DS_META}", _DS_META))
-    out.append((f"https://huggingface.co/{_DS_UNSLOTH_REPO}/resolve/main/{_DS_DSPARK}", _DS_DSPARK))
-    out.append((f"https://huggingface.co/{_DS_ISTA_REPO}/resolve/main/{_DS_MMPROJ}", _DS_MMPROJ))
+    out = [(f"{_HF_BASE}/{_DS_ISTA_REPO}/resolve/main/{n}", n) for n in _ds_shard_names(quant)]
+    out.append((f"{_HF_BASE}/{_DS_ISTA_REPO}/resolve/main/{_DS_ENGRAM}", _DS_ENGRAM))
+    out.append((f"{_HF_BASE}/{_DS_UNSLOTH_REPO}/resolve/main/UD-Q8_K_XL/{_DS_META}", _DS_META))
+    out.append((f"{_HF_BASE}/{_DS_UNSLOTH_REPO}/resolve/main/{_DS_DSPARK}", _DS_DSPARK))
+    out.append((f"{_HF_BASE}/{_DS_ISTA_REPO}/resolve/main/{_DS_MMPROJ}", _DS_MMPROJ))
     return out
 
 

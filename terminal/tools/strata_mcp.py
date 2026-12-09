@@ -660,6 +660,12 @@ class Strata:
         if self.qwen4_visible():                        # Qwen Qwen4-35B-A3B (setup.py QWEN4_FAMILIES): the engine of the shape q4_lite (strata-q4-lite); unreleased until data/qwen4-sources.json says so
             for f, d in (getattr(s, "QWEN4_FAMILIES", None) or {}).items():
                 out[f] = {"title": d["title"], "about": d.get("about"), "tag": d["tag"], "license": d.get("license"), "vision": bool(d.get("vision", True)), "own_path": True, "qwen4": True}
+        for f, d in (getattr(s, "M3_FAMILIES", None) or {}).items():        # fork: MiniMax-M3.1-Flash (strata-m3, built from source; text only)
+            out[f] = {"title": d["title"], "about": d.get("about"), "tag": d.get("tag"), "license": d.get("license"),
+                      "vision": bool(d.get("vision", False)), "own_path": True, "m3": True}
+        for f, d in (getattr(s, "DEEPSEEK_FAMILIES", None) or {}).items():  # fork: DeepSeek-V4.1-Flash (strata-dsv41, built from source; the engine's own vision tower)
+            out[f] = {"title": d["title"], "about": d.get("about"), "tag": d.get("tag"), "license": d.get("license"),
+                      "vision": bool(d.get("vision", True)), "own_path": True, "ds": True}
         return out
 
     def qwen4_visible(self) -> bool:
@@ -723,7 +729,8 @@ class Strata:
         """The size names of the families that have an engine path of their own (Qwen3.6, Hy4-Flash, Inkling-2-Mini): the install tool accepts them as `model`."""
         s = self.setup_module()
         names = []
-        for table in ("OWN_PATH_FAMILIES", "HY4_FAMILIES", "INKLING_FAMILIES", "LING32_FAMILIES", "QWEN4_FAMILIES"):
+        for table in ("OWN_PATH_FAMILIES", "HY4_FAMILIES", "INKLING_FAMILIES", "LING32_FAMILIES", "QWEN4_FAMILIES",
+                      "M3_FAMILIES", "DEEPSEEK_FAMILIES"):   # fork: MiniMax-M3 and DeepSeek-V4.1 build their own engine
             for fam in (getattr(s, table, None) or {}).values():
                 names.extend(n for n in fam.get("models", {}) if n not in names)
         return names
@@ -1058,6 +1065,19 @@ class Strata:
                 # 0.2.23 lineup: only d["models"] are offered; a legacy quant is listed only because it is installed ("no longer offered", never recommended, never downloaded)
                 "offered": model in d["models"], "credit": known[model].get("credit")}
 
+    def fork_engine_size(self, family, model, table) -> dict | None:
+        """One size of a fork family that compiles its own engine at install (MiniMax-M3.1-Flash: strata-m3,
+        DeepSeek-V4.1-Flash: strata-dsv41): the download is the model's files (download_gb, measured), there is no
+        engine package to count, and the experts run from RAM/SSD with the engine sizing its caches at start.  None
+        when the family or size is not there."""
+        d = (getattr(self.setup_module(), table, None) or {}).get(family)
+        if not d or model not in d["models"]:
+            return None
+        m = d["models"][model]
+        return {"about": m["about"], "download_gb": round(float(m.get("download_gb") or 0.0), 1),
+                "ram_gb": m.get("ram_gb"), "vision": bool(d.get("vision", False)),
+                "engine": None, "families": (family,), "context_fit": None, "source_build": True}
+
     def own_size(self, family, model) -> dict | None:
         """One size of an own-path family as a model-table row for install_plan / model_table (None: not an own-path size).
         The download is the GGUF; the picture reader (mmproj, ~0.9 GB) is counted by the plan when pictures are on."""
@@ -1070,6 +1090,10 @@ class Strata:
             return self.ling32_size(family, model)
         if not d and family in (getattr(self.setup_module(), "QWEN4_FAMILIES", None) or {}):
             return self.qwen4_size(family, model)
+        if not d and family in (getattr(self.setup_module(), "M3_FAMILIES", None) or {}):         # fork: MiniMax-M3.1-Flash
+            return self.fork_engine_size(family, model, "M3_FAMILIES")
+        if not d and family in (getattr(self.setup_module(), "DEEPSEEK_FAMILIES", None) or {}):   # fork: DeepSeek-V4.1-Flash
+            return self.fork_engine_size(family, model, "DEEPSEEK_FAMILIES")
         if not d or model not in d["models"]:
             return None
         size_gb = d["sha256"][d["file"].format(q=model)][0] / 1e9
@@ -1093,7 +1117,9 @@ class Strata:
                or (getattr(self.setup_module(), "HY4_FAMILIES", None) or {}).get(family)
                or (getattr(self.setup_module(), "INKLING_FAMILIES", None) or {}).get(family)
                or (getattr(self.setup_module(), "LING32_FAMILIES", None) or {}).get(family)
-               or (getattr(self.setup_module(), "QWEN4_FAMILIES", None) or {}).get(family))
+               or (getattr(self.setup_module(), "QWEN4_FAMILIES", None) or {}).get(family)
+               or (getattr(self.setup_module(), "M3_FAMILIES", None) or {}).get(family)               # fork
+               or (getattr(self.setup_module(), "DEEPSEEK_FAMILIES", None) or {}).get(family))        # fork
         if own:
             out = list(own["models"])
             if own.get("legacy_models"):                # Inkling-2-Mini: a quant that is no longer offered stays in the list while it is installed (never deleted, never recommended)

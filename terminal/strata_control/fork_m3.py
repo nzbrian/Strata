@@ -17,20 +17,22 @@ from pathlib import Path
 # (m3_setup) rather than the Qwen flow - no MTP draft layer, no vision encoder, no pack.  The GGUFs are the
 # multi-shard files from Hugging Face; the engine mmap's the experts from them.  No SHA-256 pins yet: the files
 # are taken from the repository's current revision (the size is checked, the hash is not - announced).
+_HF_BASE = "https://huggingface.co"   # setup-only download base; setup.py's guarded download() opens it (behind acquisition.require)
+
 M3_FAMILIES = {
     "minimax-m3": {
         "title": "MiniMax-M3.1-Flash", "by": "MiniMax; GGUFs by unsloth and AtomicChat",
         "about": "a 32B mixture-of-experts (128 experts, 4 active) with sparse indexer attention; runs the strata-m3 "
                  "engine, compiled from this checkout's engine/ for your GPUs (no ready-made build)",
-        "name": "minimax-m3", "arch": "minimax-m3", "m3": True,
-        "license": "MiniMax-M3.1-Flash: https://huggingface.co/MiniMax/MiniMax-M3.1-Flash",
+        "name": "minimax-m3", "arch": "minimax-m3", "m3": True, "tag": "minimax-m3-",
+        "license": f"MiniMax-M3.1-Flash: {_HF_BASE}/MiniMax/MiniMax-M3.1-Flash",
         "models": {
             "UD-Q2_K_XL": {"about": "2-bit (Unsloth Dynamic), the smallest", "repo": "unsloth/MiniMax-M3.1-Flash-GGUF",
-                          "shards": 4, "ram_gb": 48},
+                          "shards": 4, "ram_gb": 48, "download_gb": 143.9},   # measured: the four shards
             "UD-Q3_K_XL": {"about": "3-bit (Unsloth Dynamic), closer to the full model", "repo": "unsloth/MiniMax-M3.1-Flash-GGUF",
-                          "shards": 5, "ram_gb": 52},
+                          "shards": 5, "ram_gb": 52, "download_gb": 194.0},
             "AD-Q2_K": {"about": "2-bit (AtomicChat)", "repo": "AtomicChat/MiniMax-M3.1-Flash-GGUF",
-                       "shards": 4, "ram_gb": 48},
+                       "shards": 4, "ram_gb": 48, "download_gb": 161.6},
         },
     }
 }
@@ -87,7 +89,7 @@ def _m3_gather_shards(quant, model, models_dir):
     for n, d in zip(names, dsts):
         if d.exists() and done(d):
             continue
-        url = f"https://huggingface.co/{repo}/resolve/main/{quant}/{n}"
+        url = f"{_HF_BASE}/{repo}/resolve/main/{quant}/{n}"
         say(f"  downloading {n} (Hugging Face; no SHA-256 pin: the size is checked, the hash is not)")
         download(url, d, n)
     return dsts

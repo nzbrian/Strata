@@ -326,10 +326,12 @@ def settings_from_args(a: argparse.Namespace, catalog=None) -> tuple[S.LaunchSet
             s.family = s.model = None
             s.custom_id = s.custom_label = None
     from strata_control import retired
+    from strata_control import fork_ds                              # fork: DeepSeek comes back in this fork
     if any(getattr(a, k, None) for k in ("dsv41_package", "speed", "full_quality", "dspark")):
         raise ValueError(retired.NOT_OFFERED)                       # a DeepSeek-only flag (an old script, a saved shortcut): DeepSeek is no longer run
-    if retired.is_name(a.family) or (a.model and retired.is_name(a.model) and (not a.family or retired.is_name(a.family))) or (
-            not a.model and (retired.is_name(s.family) or retired.is_name(s.model, s.family))):
+    if not (fork_ds.names_requested(a.family, a.model) or fork_ds.names_requested(s.family, s.model)) and (   # fork: the fork's DeepSeek names go on
+            retired.is_name(a.family) or (a.model and retired.is_name(a.model) and (not a.family or retired.is_name(a.family))) or (
+            not a.model and (retired.is_name(s.family) or retired.is_name(s.model, s.family)))):
         raise ValueError(retired.NOT_OFFERED)                       # DeepSeek: typed, or in a saved preset (strata_control/retired.py)
     from strata_control import hy4_gguf
     if a.model and hy4_gguf.canonical(a.model) and not a.model_path and (not a.family or a.family == hy4_gguf.FAMILY):

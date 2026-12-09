@@ -606,6 +606,7 @@ if(STRATA_ENABLE_CUDA OR STRATA_ENABLE_HIP)
   endif()
 
   include(${CMAKE_CURRENT_SOURCE_DIR}/cmake/fork_minimax.cmake)   # fork-owned: the MiniMax-M3 engine
+  include(${CMAKE_CURRENT_SOURCE_DIR}/cmake/fork_dsv41.cmake)     # fork-owned: the DeepSeek-V4.1 engine (STRATA_BUILD_DSV41=ON)
 
   if(STRATA_ENABLE_HIP)
     enable_testing()

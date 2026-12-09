@@ -1251,8 +1251,8 @@ class StrataEngine:
         proc, lines = self.proc, self.lines             # this process's: a restart replaces both (#344)
         slot_q = self.slot_q
         slot_busy = self.slot_busy                      # this process's (a restart makes new ones)
-        rid_q = self.rid_q                              # fork: DeepSeek --parallel - each request's own lines
-        multi = self.multi
+        rid_q = getattr(self, "rid_q", {})              # fork: DeepSeek --parallel - each request's own lines (a fixture that skips __init__ has none)
+        multi = getattr(self, "multi", 0)
         log = getattr(self, "log", None)                # retain this process's log across a restart
         line = None
         for line in proc.stdout:
@@ -1324,7 +1324,7 @@ class StrataEngine:
         lines.put(None)
         for q in slot_q:
             q.put(None)
-        for q in list(self.rid_q.values()):            # fork: DeepSeek --parallel - every request's queue ends too
+        for q in list(getattr(self, "rid_q", {}).values()):   # fork: DeepSeek --parallel - every request's queue ends too
             q.put(None)
 
     def death_note(self) -> str:

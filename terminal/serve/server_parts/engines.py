@@ -839,7 +839,8 @@ def parallel_args(cfg: dict, args: list[str]) -> list[str]:
         if isinstance(n, bool) or not isinstance(n, int) or n <= 1:
             return []
         return ["--parallel", str(min(n, 64))]
-    if "--batch" in args or "--slots" in args:
+    ds = (cfg.get("arch") or "") == "deepseek41"          # fork: DeepSeek-V4.1 holds N conversations at once
+    if "--batch" in args or "--slots" in args or (ds and "--parallel" in args):
         return []
     n = cfg.get("parallel")
     if n is None or n is False:
@@ -850,6 +851,14 @@ def parallel_args(cfg: dict, args: list[str]) -> list[str]:
         return []
     if n <= 1:
         return []
+    if ds:
+        # fork: DeepSeek - --parallel N (the engine holds N conversations at once, each its own rings and KV in VRAM, taken out of
+        # the experts' room; their tokens are decoded together).  Not --batch: that is the Qwen engine's slots.  The engine is
+        # built from this checkout's source, so it takes --parallel.
+        if n > PARALLEL_MAX:
+            print(f'[strata] "parallel": {n} - the DeepSeek engine runs at most {PARALLEL_MAX} conversations at once; it will use '
+                  f"{PARALLEL_MAX}", flush=True)
+        return ["--parallel", str(min(n, PARALLEL_MAX))]
     # (on a layer split the pipelined groups each hold up to 8 slots - 16 in a HIP engine with wide windows - so more than 8 is
     # not a limit there: the engine says how many slots it runs, INFO batch_slots)
     if (n > PARALLEL_MAX and "--batch-mtp" not in args and os.environ.get("STRATA_BATCH_MTP", "0") in ("", "0")

@@ -46,6 +46,17 @@ class DsDispatch(unittest.TestCase):
         self.assertFalse(setup.fork_ds.names_requested(None, "deepseek-v4.1-flash"))
         self.assertFalse(setup.fork_ds.names_requested(None, None))
 
+    def test_the_fork_owns_its_deepseek_configs(self):
+        cfgs = [
+            {"arch": "deepseek41", "exe": "/x/build-dsv41/strata-dsv41"},
+            {"exe": "/x/strata-dsv41.exe"},
+            {"model_name": "deepseek-v4.1-flash", "exe": "/x/strata-dsv41"},
+        ]
+        for cfg in cfgs:
+            self.assertTrue(setup.fork_ds.owns_config(cfg), cfg)
+        self.assertFalse(setup.fork_ds.owns_config({"arch": "qwen4exp", "exe": "/x/strata"}))
+        self.assertFalse(setup.fork_ds.owns_config(None))
+
     def test_other_retired_deepseek_names_are_still_refused(self):
         from strata_control import retired
         self.assertTrue(retired.is_name("deepseek"))

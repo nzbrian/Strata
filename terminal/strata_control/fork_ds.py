@@ -77,6 +77,22 @@ def names_requested(family, model) -> bool:
     return False
 
 
+def owns_config(cfg) -> bool:
+    """fork: is this run config one the fork's DeepSeek engine runs?  The fields retired.config_reason reads: an arch
+    that is DeepSeek's (the server infers it from the tokenizer before this check), the strata-dsv41 engine, or a
+    DeepSeek model name.  Upstream's refusal stays for every other config."""
+    if not isinstance(cfg, dict):
+        return False
+    arch = cfg.get("arch")
+    if isinstance(arch, str) and arch.strip().lower().startswith("deepseek"):
+        return True
+    exe = cfg.get("exe")
+    if isinstance(exe, str) and exe.replace("\\", "/").rsplit("/", 1)[-1].lower().startswith("strata-dsv41"):
+        return True
+    name = cfg.get("model_name")
+    return isinstance(name, str) and "deepseek" in name.lower()
+
+
 def ds_wanted(a) -> bool:
     """Does this request mean DeepSeek-V4.1-Flash?  The family says it; a size name says it only when no other
     family table claims that name."""
@@ -124,15 +140,15 @@ def _ds_gather_files(model, models_dir):
     return folder, out
 
 
-def _ds_pack_cmd(folder, files, pack):
+def _ds_pack_cmd(folder, paths, pack):
     """The pack recipe for an official ISTA-DAS set - this and nothing else (the old setup's line, kept: another recipe
     packs without an error and gives garbage text).  The drafter's noise token (128799) and markov rank (256) are
     stated: the ISTA-DAS GGUFs do not carry them.  --shards names the five files, so the Engram and the other sets in
-    the same folder are not read as part of the model."""
-    shards = [n for _, n in files if n.startswith("DeepSeek-V4.1-Flash-1017-GSQ-RCO-")]
-    by_name = dict(files)
+    the same folder are not read as part of the model.  `paths` are the gathered files (folder / name)."""
+    by_name = {p.name: p for p in paths}
+    shards = [p for p in paths if p.name.startswith("DeepSeek-V4.1-Flash-1017-GSQ-RCO-")]
     return [sys.executable, str(ROOT / "tools" / "dsv41" / "pack_gguf.py"), "--model", str(folder),
-            "--shards", *shards,
+            "--shards", *[p.name for p in shards],
             "--engram", str(by_name[_DS_ENGRAM]), "--engram-meta", str(by_name[_DS_META]),
             "--dspark-gguf", str(by_name[_DS_DSPARK]),
             "--dspark-noise-token", "128799", "--dspark-markov-rank", "256",
@@ -250,7 +266,8 @@ def ds_setup(a) -> int:
     step(6, "writing the run config")
     tag = f"deepseek-v4.1-flash-{name.lower()}"
     cfg_path = home() / f"strata-{tag}.json"
-    args = ["--pack", str(pack), "--gpus", str(len(chosen))]
+    # the engine's --gpus names the cards it uses by index (ds4_main's parse_ids), not a count
+    args = ["--pack", str(pack), "--gpus", ",".join(str(c["index"]) for c in chosen)]
     cfg = {
         "exe": str(exe), "args": args, "cwd": str(ROOT.parent),
         "tokenizer": str(pack / "tokenizer"),

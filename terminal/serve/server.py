@@ -10227,7 +10227,10 @@ def _main(argv=None, *, lifecycle_event=None, interrupt_exit_code: int = 0) -> i
     cfg = parse_config_text(config_bytes.decode("utf-8-sig"), a.config) if a.config else {}   # Notepad adds a BOM
     split_joined_args(cfg)
     from strata_control import retired
+    from strata_control import fork_ds                  # fork: DeepSeek comes back in this fork
     _ds = retired.config_reason(cfg) if a.config else None
+    if _ds and fork_ds.owns_config(cfg):                # fork: the fork's own DeepSeek run goes on
+        _ds = None
     if _ds:                                             # DeepSeek: this Strata no longer runs it; stop before the engine starts (retired.py)
         print(retired.server_line(_ds), flush=True)
         return 2
